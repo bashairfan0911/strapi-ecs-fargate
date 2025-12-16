@@ -1,0 +1,202 @@
+name: CI/CD - Build, Push to ECR, and Update ECS
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'package*.json'
+      - 'Dockerfile.ecs'
+      - '.github/workflows/ecs-deploy.yml'
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REPOSITORY_NAME: strapi-ecs-app
+  ECS_CLUSTER_NAME: strapi-ecs-cluster
+  ECS_SERVICE_NAME: strapi-ecs-service
+  ECS_TASK_DEFINITION_FAMILY: strapi-ecs-task
+
+jobs:
+  build-push-deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    outputs:
+      image-uri: ${{ steps.image.outputs.image-uri }}
+      image-tag: ${{ steps.image.outputs.image-tag }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build Docker image
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build \
+            -f Dockerfile.ecs \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY_NAME:latest \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY_NAME:$IMAGE_TAG \
+            .
+          echo "image-uri=$ECR_REGISTRY/$ECR_REPOSITORY_NAME:latest" >> $GITHUB_OUTPUT
+          echo "image-tag=$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+      - name: Push Docker image to ECR
+        id: image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY_NAME:latest
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY_NAME:$IMAGE_TAG
+          echo "image-uri=$ECR_REGISTRY/$ECR_REPOSITORY_NAME:latest" >> $GITHUB_OUTPUT
+          echo "image-tag=$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+      - name: Get current ECS task definition
+        id: get-task-def
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition $ECS_TASK_DEFINITION_FAMILY \
+            --region $AWS_REGION \
+            --query 'taskDefinition' > task-definition.json
+          echo "task-def-arn=$(grep -o '"taskDefinitionArn": "[^"]*' task-definition.json | head -1 | cut -d'"' -f4)" >> $GITHUB_OUTPUT
+
+      - name: Update ECS task definition with new image
+        id: update-task-def
+        env:
+          IMAGE_URI: ${{ steps.image.outputs.image-uri }}
+        run: |
+          # Update the container image in task definition
+          jq \
+            ".containerDefinitions[0].image = \"$IMAGE_URI\"" \
+            task-definition.json > task-definition-updated.json
+          
+          # Register the new task definition
+          aws ecs register-task-definition \
+            --cli-input-json file://task-definition-updated.json \
+            --region $AWS_REGION > register-response.json
+          
+          NEW_TASK_DEF_ARN=$(jq -r '.taskDefinition.taskDefinitionArn' register-response.json)
+          NEW_REVISION=$(jq -r '.taskDefinition.revision' register-response.json)
+          
+          echo "new-task-def-arn=$NEW_TASK_DEF_ARN" >> $GITHUB_OUTPUT
+          echo "new-revision=$NEW_REVISION" >> $GITHUB_OUTPUT
+
+      - name: Update ECS service to use new task definition
+        id: update-service
+        run: |
+          aws ecs update-service \
+            --cluster $ECS_CLUSTER_NAME \
+            --service $ECS_SERVICE_NAME \
+            --task-definition ${{ steps.update-task-def.outputs.new-task-def-arn }} \
+            --force-new-deployment \
+            --region $AWS_REGION > update-response.json
+          
+          SERVICE_STATUS=$(jq -r '.service.status' update-response.json)
+          DEPLOYMENT_STATUS=$(jq -r '.service.deployments[0].status' update-response.json)
+          
+          echo "service-status=$SERVICE_STATUS" >> $GITHUB_OUTPUT
+          echo "deployment-status=$DEPLOYMENT_STATUS" >> $GITHUB_OUTPUT
+
+      - name: Wait for ECS service to stabilize
+        run: |
+          echo "Waiting for ECS service to reach stable state..."
+          aws ecs wait services-stable \
+            --cluster $ECS_CLUSTER_NAME \
+            --services $ECS_SERVICE_NAME \
+            --region $AWS_REGION
+          echo "✅ ECS service is now stable"
+
+      - name: Get ECS service details
+        id: service-details
+        run: |
+          aws ecs describe-services \
+            --cluster $ECS_CLUSTER_NAME \
+            --services $ECS_SERVICE_NAME \
+            --region $AWS_REGION > service-details.json
+          
+          RUNNING_COUNT=$(jq '.services[0].runningCount' service-details.json)
+          DESIRED_COUNT=$(jq '.services[0].desiredCount' service-details.json)
+          
+          echo "running-count=$RUNNING_COUNT" >> $GITHUB_OUTPUT
+          echo "desired-count=$DESIRED_COUNT" >> $GITHUB_OUTPUT
+
+      - name: Get ALB DNS name
+        id: alb-info
+        run: |
+          ALB_DNS=$(aws elbv2 describe-load-balancers \
+            --region $AWS_REGION \
+            --query "LoadBalancers[?LoadBalancerName=='strapi-ecs-alb'].DNSName" \
+            --output text)
+          echo "alb-dns=$ALB_DNS" >> $GITHUB_OUTPUT
+
+      - name: Deployment Summary
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY << 'EOF'
+          ### ✅ ECS Fargate Deployment Successful
+          
+          **Image Details:**
+          - Image URI: ${{ steps.image.outputs.image-uri }}
+          - Image Tag: ${{ steps.image.outputs.image-tag }}
+          - Registry: ${{ steps.login-ecr.outputs.registry }}
+          
+          **Task Definition:**
+          - ARN: ${{ steps.update-task-def.outputs.new-task-def-arn }}
+          - Revision: ${{ steps.update-task-def.outputs.new-revision }}
+          
+          **Service Status:**
+          - Cluster: ${{ env.ECS_CLUSTER_NAME }}
+          - Service: ${{ env.ECS_SERVICE_NAME }}
+          - Running Tasks: ${{ steps.service-details.outputs.running-count }}/${{ steps.service-details.outputs.desired-count }}
+          - Deployment Status: ${{ steps.update-service.outputs.deployment-status }}
+          
+          **Access:**
+          - Strapi Admin: http://${{ steps.alb-info.outputs.alb-dns }}/admin
+          - API: http://${{ steps.alb-info.outputs.alb-dns }}/api
+          
+          **Commit:**
+          - SHA: ${{ github.sha }}
+          - Branch: ${{ github.ref }}
+          - Author: ${{ github.actor }}
+          
+          **Logs:**
+          - CloudWatch: /ecs/strapi
+          EOF
+
+      - name: Check service health
+        continue-on-error: true
+        run: |
+          echo "Checking Strapi health..."
+          ALB_DNS="${{ steps.alb-info.outputs.alb-dns }}"
+          
+          for i in {1..10}; do
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://$ALB_DNS/admin" || echo "000")
+            
+            if [[ "$HTTP_STATUS" == "200" ]] || [[ "$HTTP_STATUS" == "302" ]] || [[ "$HTTP_STATUS" == "301" ]]; then
+              echo "✅ Strapi is responding with HTTP $HTTP_STATUS"
+              break
+            fi
+            
+            if [ $i -eq 10 ]; then
+              echo "⚠️ Strapi still initializing (HTTP $HTTP_STATUS). Check CloudWatch logs for details."
+            else
+              echo "Attempt $i: Waiting for Strapi (HTTP $HTTP_STATUS)..."
+              sleep 10
+            fi
+          done
