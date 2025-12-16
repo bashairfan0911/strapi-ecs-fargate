@@ -48,12 +48,7 @@ output "dynamodb_table_name" {
   description = "DynamoDB table for sessions"
 }
 
-output "cloudwatch_log_group" {
-  value       = aws_cloudwatch_log_group.strapi_ecs_logs.name
-  description = "CloudWatch log group for ECS"
-}
-
 output "vpc_id" {
-  value       = aws_vpc.strapi_vpc.id
-  description = "VPC ID"
+  value       = data.aws_vpc.default.id
+  description = "Default VPC ID"
 }

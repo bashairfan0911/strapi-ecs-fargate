@@ -23,178 +23,23 @@ provider "aws" {
   region = var.aws_region
 }
 
-# VPC
-resource "aws_vpc" "strapi_vpc" {
-  cidr_block           = "10.0.0.0/16"
-  enable_dns_hostnames = true
-  enable_dns_support   = true
-
-  tags = {
-    Name = "strapi-ecs-vpc"
-  }
+# Use Default VPC and Subnets
+data "aws_vpc" "default" {
+  default = true
 }
 
-# Public Subnets
-resource "aws_subnet" "public_subnet_1" {
-  vpc_id                  = aws_vpc.strapi_vpc.id
-  cidr_block              = "10.0.1.0/24"
-  availability_zone       = data.aws_availability_zones.available.names[0]
-  map_public_ip_on_launch = true
-
-  tags = {
-    Name = "strapi-public-subnet-1"
+data "aws_subnets" "default" {
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_vpc.default.id]
   }
-}
-
-resource "aws_subnet" "public_subnet_2" {
-  vpc_id                  = aws_vpc.strapi_vpc.id
-  cidr_block              = "10.0.2.0/24"
-  availability_zone       = data.aws_availability_zones.available.names[1]
-  map_public_ip_on_launch = true
-
-  tags = {
-    Name = "strapi-public-subnet-2"
-  }
-}
-
-# Private Subnets
-resource "aws_subnet" "private_subnet_1" {
-  vpc_id            = aws_vpc.strapi_vpc.id
-  cidr_block        = "10.0.11.0/24"
-  availability_zone = data.aws_availability_zones.available.names[0]
-
-  tags = {
-    Name = "strapi-private-subnet-1"
-  }
-}
-
-resource "aws_subnet" "private_subnet_2" {
-  vpc_id            = aws_vpc.strapi_vpc.id
-  cidr_block        = "10.0.12.0/24"
-  availability_zone = data.aws_availability_zones.available.names[1]
-
-  tags = {
-    Name = "strapi-private-subnet-2"
-  }
-}
-
-# Internet Gateway
-resource "aws_internet_gateway" "strapi_igw" {
-  vpc_id = aws_vpc.strapi_vpc.id
-
-  tags = {
-    Name = "strapi-igw"
-  }
-}
-
-# Public Route Table
-resource "aws_route_table" "public_rt" {
-  vpc_id = aws_vpc.strapi_vpc.id
-
-  route {
-    cidr_block      = "0.0.0.0/0"
-    gateway_id      = aws_internet_gateway.strapi_igw.id
-  }
-
-  tags = {
-    Name = "strapi-public-rt"
-  }
-}
-
-# Public Route Table Associations
-resource "aws_route_table_association" "public_subnet_1_assoc" {
-  subnet_id      = aws_subnet.public_subnet_1.id
-  route_table_id = aws_route_table.public_rt.id
-}
-
-resource "aws_route_table_association" "public_subnet_2_assoc" {
-  subnet_id      = aws_subnet.public_subnet_2.id
-  route_table_id = aws_route_table.public_rt.id
-}
-
-# Elastic IPs for NAT Gateways
-resource "aws_eip" "nat_eip_1" {
-  domain = "vpc"
-  tags = {
-    Name = "strapi-nat-eip-1"
-  }
-  depends_on = [aws_internet_gateway.strapi_igw]
-}
-
-resource "aws_eip" "nat_eip_2" {
-  domain = "vpc"
-  tags = {
-    Name = "strapi-nat-eip-2"
-  }
-  depends_on = [aws_internet_gateway.strapi_igw]
-}
-
-# NAT Gateways
-resource "aws_nat_gateway" "nat_gw_1" {
-  allocation_id = aws_eip.nat_eip_1.id
-  subnet_id     = aws_subnet.public_subnet_1.id
-
-  tags = {
-    Name = "strapi-nat-gw-1"
-  }
-
-  depends_on = [aws_internet_gateway.strapi_igw]
-}
-
-resource "aws_nat_gateway" "nat_gw_2" {
-  allocation_id = aws_eip.nat_eip_2.id
-  subnet_id     = aws_subnet.public_subnet_2.id
-
-  tags = {
-    Name = "strapi-nat-gw-2"
-  }
-
-  depends_on = [aws_internet_gateway.strapi_igw]
-}
-
-# Private Route Tables
-resource "aws_route_table" "private_rt_1" {
-  vpc_id = aws_vpc.strapi_vpc.id
-
-  route {
-    cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.nat_gw_1.id
-  }
-
-  tags = {
-    Name = "strapi-private-rt-1"
-  }
-}
-
-resource "aws_route_table" "private_rt_2" {
-  vpc_id = aws_vpc.strapi_vpc.id
-
-  route {
-    cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.nat_gw_2.id
-  }
-
-  tags = {
-    Name = "strapi-private-rt-2"
-  }
-}
-
-# Private Route Table Associations
-resource "aws_route_table_association" "private_subnet_1_assoc" {
-  subnet_id      = aws_subnet.private_subnet_1.id
-  route_table_id = aws_route_table.private_rt_1.id
-}
-
-resource "aws_route_table_association" "private_subnet_2_assoc" {
-  subnet_id      = aws_subnet.private_subnet_2.id
-  route_table_id = aws_route_table.private_rt_2.id
 }
 
 # Security Groups
 resource "aws_security_group" "alb_sg" {
   name        = "strapi-alb-sg"
   description = "Security group for ALB"
-  vpc_id      = aws_vpc.strapi_vpc.id
+  vpc_id      = data.aws_vpc.default.id
 
   ingress {
     from_port   = 80
@@ -225,7 +70,7 @@ resource "aws_security_group" "alb_sg" {
 resource "aws_security_group" "ecs_sg" {
   name        = "strapi-ecs-sg"
   description = "Security group for ECS tasks"
-  vpc_id      = aws_vpc.strapi_vpc.id
+  vpc_id      = data.aws_vpc.default.id
 
   ingress {
     from_port       = 1337
@@ -249,7 +94,7 @@ resource "aws_security_group" "ecs_sg" {
 resource "aws_security_group" "rds_sg" {
   name        = "strapi-rds-sg"
   description = "Security group for RDS"
-  vpc_id      = aws_vpc.strapi_vpc.id
+  vpc_id      = data.aws_vpc.default.id
 
   ingress {
     from_port       = 5432
@@ -276,7 +121,7 @@ resource "aws_lb" "strapi_alb" {
   internal           = false
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb_sg.id]
-  subnets            = [aws_subnet.public_subnet_1.id, aws_subnet.public_subnet_2.id]
+  subnets            = data.aws_subnets.default.ids
 
   tags = {
     Name = "strapi-alb"
@@ -288,7 +133,7 @@ resource "aws_lb_target_group" "strapi_tg" {
   name        = "strapi-tg"
   port        = 1337
   protocol    = "HTTP"
-  vpc_id      = aws_vpc.strapi_vpc.id
+  vpc_id      = data.aws_vpc.default.id
   target_type = "ip"
 
   health_check {
@@ -320,7 +165,7 @@ resource "aws_lb_listener" "strapi_listener" {
 # RDS Security Group for private access
 resource "aws_db_subnet_group" "strapi_db_subnet_group" {
   name       = "strapi-db-subnet-group"
-  subnet_ids = [aws_subnet.private_subnet_1.id, aws_subnet.private_subnet_2.id]
+  subnet_ids = data.aws_subnets.default.ids
 
   tags = {
     Name = "strapi-db-subnet-group"
@@ -401,15 +246,16 @@ resource "aws_dynamodb_table" "strapi_sessions" {
   }
 }
 
-# CloudWatch Log Group for ECS
-resource "aws_cloudwatch_log_group" "strapi_ecs_logs" {
-  name              = "/ecs/strapi"
-  retention_in_days = 7
-
-  tags = {
-    Name = "strapi-ecs-logs"
-  }
-}
+# CloudWatch Log Group for ECS (OPTIONAL - currently disabled)
+# Uncomment below if you want CloudWatch logging
+# resource "aws_cloudwatch_log_group" "strapi_ecs_logs" {
+#   name              = "/ecs/strapi"
+#   retention_in_days = 7
+# 
+#   tags = {
+#     Name = "strapi-ecs-logs"
+#   }
+# }
 
 # ECR Repository
 resource "aws_ecr_repository" "strapi_repo" {
@@ -619,7 +465,7 @@ resource "aws_ecs_task_definition" "strapi_task" {
       logConfiguration = {
         logDriver = "awslogs"
         options = {
-          "awslogs-group"         = aws_cloudwatch_log_group.strapi_ecs_logs.name
+          "awslogs-group"         = "/ecs/strapi"
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = "ecs"
         }
@@ -648,7 +494,7 @@ resource "aws_ecs_service" "strapi_service" {
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets          = [aws_subnet.private_subnet_1.id, aws_subnet.private_subnet_2.id]
+    subnets          = data.aws_subnets.default.ids
     security_groups  = [aws_security_group.ecs_sg.id]
     assign_public_ip = false
   }
