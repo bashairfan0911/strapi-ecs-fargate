@@ -86,17 +86,10 @@ git push -u origin main
 
 1. Go to your repository on GitHub
 2. Click **Settings** → **Secrets and variables** → **Actions**
-3. Click **New repository secret** and add:
-
-```
-Name: AWS_ACCESS_KEY_ID
-Value: YOUR_AWS_ACCESS_KEY_ID
-```
-
-```
-Name: AWS_SECRET_ACCESS_KEY
-Value: YOUR_AWS_SECRET_ACCESS_KEY
-```
+3. Click **New repository secret** and add your AWS credentials:
+   - **AWS_ACCESS_KEY_ID**: Your AWS access key
+   - **AWS_SECRET_ACCESS_KEY**: Your AWS secret key
+4. Save each secret
 
 ### Step 4: Deploy Infrastructure (5-10 min)
 
